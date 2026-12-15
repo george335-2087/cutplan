@@ -24,7 +24,7 @@ td input{padding:8px;font-size:14px;min-width:65px}.name{min-width:110px}
 </style>
 </head>
 <body><main>
-<header><div><h1>CutPlan</h1><div class="sub">Έξυπνη διάταξη κοπής ξύλου · Πρώτη έκδοση</div></div><strong>CP</strong></header>
+<header><div><h1>CutPlan</h1><div class="sub">Έξυπνη διάταξη κοπής ξύλου · Βελτιωμένος υπολογισμός</div></div><strong>CP</strong></header>
 <section class="card">
 <h2>1. Διαστάσεις αρχικού φύλλου</h2>
 <div class="grid">
@@ -63,48 +63,78 @@ function addRow(n='Κομμάτι',w=500,h=300,q=1,rot=true){
 }
 addRow('Πλαϊνό',500,330,2,true);addRow('Επιφάνεια',1200,600,1,true);
 document.querySelector('#add').onclick=()=>addRow();
-function optimize(){
- const W=+$('boardW').value,H=+$('boardH').value,K=+$('kerf').value;
- if(!(W>0&&H>0&&K>=0)){$('status').textContent='Έλεγξε τις διαστάσεις του φύλλου και το πάχος κοπής.';return}
- let items=[],idx=0;
- for(const tr of tbody.rows){let name=tr.querySelector('.name').value||'Κομμάτι',w=+tr.querySelector('.pw').value,h=+tr.querySelector('.ph').value,q=+tr.querySelector('.qty').value,rot=tr.querySelector('.rot').checked;
- if(!(w>0&&h>0&&q>0&&Number.isInteger(q))){$('status').textContent='Έλεγξε μήκος, πλάτος και ποσότητα σε κάθε γραμμή.';return}
- for(let i=0;i<q;i++)items.push({name,w,h,rot,id:++idx});
- }
- items.sort((a,b)=>Math.max(b.w,b.h)-Math.max(a.w,a.h)||b.w*b.h-a.w*a.h);
+function packOnce(source,W,H,K,sortMode,splitMode){
+ const items=source.map(x=>({...x}));
+ const sorters=[
+  (a,b)=>Math.max(b.w,b.h)-Math.max(a.w,a.h)||b.w*b.h-a.w*a.h,
+  (a,b)=>b.w*b.h-a.w*a.h,
+  (a,b)=>Math.min(b.w,b.h)-Math.min(a.w,a.h)||b.w*b.h-a.w*a.h,
+  (a,b)=>b.h-a.h||b.w-a.w
+ ];
+ items.sort(sorters[sortMode]);
  let free=[{x:0,y:0,w:W,h:H}],placed=[],failed=[];
  for(const it of items){
   let best=null;
-  for(let j=0;j<free.length;j++){let f=free[j];for(const [w,h,r] of [[it.w,it.h,false],...(it.rot&&it.w!==it.h?[[it.h,it.w,true]]:[])]){
-   let rw=w+K,rh=h+K;if(rw<=f.w+1e-6&&rh<=f.h+1e-6){let score=Math.min(f.w-rw,f.h-rh)*100000+Math.max(f.w-rw,f.h-rh);if(!best||score<best.score)best={j,f,w,h,r,score};}
-  }}
-  if(!best){failed.push(it);continue}
-  const {f,w,h,r}=best;placed.push({...it,x:f.x,y:f.y,w,h,turned:r});
+  for(let j=0;j<free.length;j++){
+   const f=free[j];
+   const variants=[[it.w,it.h,false]];
+   if(it.rot&&it.w!==it.h)variants.push([it.h,it.w,true]);
+   for(const [w,h,turned] of variants){
+    const rw=w+K,rh=h+K;
+    if(rw<=f.w+1e-7&&rh<=f.h+1e-7){
+     const dw=f.w-rw,dh=f.h-rh;
+     const score=sortMode%2===0 ? Math.min(dw,dh)*100000+Math.max(dw,dh) : Math.max(dw,dh)*100000+Math.min(dw,dh);
+     if(!best||score<best.score)best={j,f,w,h,turned,score};
+    }
+   }
+  }
+  if(!best){failed.push(it);continue;}
+  const {f,w,h,turned}=best;
+  placed.push({...it,x:f.x,y:f.y,w,h,turned});
   free.splice(best.j,1);
-  // Guillotine-style split: right strip and bottom strip, with kerf clearance.
-  const right={x:f.x+w+K,y:f.y,w:f.w-w-K,h:f.h};
-  const bottom={x:f.x,y:f.y+h+K,w:w,h:f.h-h-K};
-  if(right.w>0&&right.h>0)free.push(right);if(bottom.w>0&&bottom.h>0)free.push(bottom);
-  // prune contained free rectangles
-  free=free.filter((a,i)=>!free.some((b,j)=>i!==j&&a.x>=b.x&&a.y>=b.y&&a.x+a.w<=b.x+b.w&&a.y+a.h<=b.y+b.h));
+  const r1=splitMode%2===0?{x:f.x+w+K,y:f.y,w:f.w-w-K,h:f.h}:{x:f.x+w+K,y:f.y,w:f.w-w-K,h:h};
+  const r2=splitMode%2===0?{x:f.x,y:f.y+h+K,w:w,h:f.h-h-K}:{x:f.x,y:f.y+h+K,w:f.w,h:f.h-h-K};
+  if(r1.w>0.01&&r1.h>0.01)free.push(r1);
+  if(r2.w>0.01&&r2.h>0.01)free.push(r2);
+  free=free.filter((a,i)=>!free.some((b,j)=>i!==j&&a.x>=b.x-1e-7&&a.y>=b.y-1e-7&&a.x+a.w<=b.x+b.w+1e-7&&a.y+a.h<=b.y+b.h+1e-7));
  }
+ const area=placed.reduce((sum,p)=>sum+p.w*p.h,0);
+ return {placed,failed,area};
+}
+function optimize(){
+ const W=+$('boardW').value,H=+$('boardH').value,K=+$('kerf').value;
+ if(!(W>0&&H>0&&K>=0)){$('status').textContent='Έλεγξε τις διαστάσεις του φύλλου και το πάχος κοπής.';return;}
+ let items=[],idx=0;
+ for(const tr of tbody.rows){
+  const name=tr.querySelector('.name').value||'Κομμάτι',w=+tr.querySelector('.pw').value,h=+tr.querySelector('.ph').value,q=+tr.querySelector('.qty').value,rot=tr.querySelector('.rot').checked;
+  if(!(w>0&&h>0&&q>0&&Number.isInteger(q))){$('status').textContent='Έλεγξε μήκος, πλάτος και ποσότητα σε κάθε γραμμή.';return;}
+  for(let i=0;i<q;i++)items.push({name,w,h,rot,id:++idx});
+ }
+ if(!items.length){$('status').textContent='Πρόσθεσε τουλάχιστον ένα κομμάτι.';return;}
+ const tooLarge=items.filter(p=>!((p.w+K<=W&&p.h+K<=H)||(p.rot&&p.h+K<=W&&p.w+K<=H)));
+ if(tooLarge.length){$('status').textContent='Υπάρχουν κομμάτια που δεν χωρούν ούτε με περιστροφή: '+tooLarge.map(p=>p.name+' '+p.w+'×'+p.h).join(', ');return;}
+ let best=null;
+ for(let a=0;a<4;a++)for(let b=0;b<2;b++){
+  const candidate=packOnce(items,W,H,K,a,b);
+  if(!best||candidate.placed.length>best.placed.length||(candidate.placed.length===best.placed.length&&candidate.area>best.area))best=candidate;
+ }
+ const {placed,failed,area}=best;
  const svg=$('layout');svg.innerHTML='';
  const scale=Math.min(940/W,440/H),ox=(1000-W*scale)/2,oy=(500-H*scale)/2;
- const el=(tag,attrs,parent=svg)=>{let e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(let k in attrs)e.setAttribute(k,attrs[k]);parent.appendChild(e);return e};
+ const el=(tag,attrs,parent=svg)=>{let e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(let k in attrs)e.setAttribute(k,attrs[k]);parent.appendChild(e);return e;};
  el('rect',{x:ox,y:oy,width:W*scale,height:H*scale,fill:'#f1e4c9',stroke:'#27384a','stroke-width':3});
  const colors=['#9cc7dc','#b5d8b0','#e8c18c','#c7b5df','#e7aeb0','#a8d4c8','#d9ce9d'];
- placed.forEach((p,i)=>{let x=ox+p.x*scale,y=oy+p.y*scale,w=p.w*scale,h=p.h*scale;
- el('rect',{x,y,width:w,height:h,fill:colors[i%colors.length],stroke:'#30475b','stroke-width':1.5});
- let t=el('text',{x:x+w/2,y:y+h/2-3,'text-anchor':'middle','font-size':Math.max(10,Math.min(18,Math.min(w,h)/5)),'font-weight':'600',fill:'#182b3d'});t.textContent=p.w+' × '+p.h;
- let t2=el('text',{x:x+w/2,y:y+h/2+14,'text-anchor':'middle','font-size':Math.max(9,Math.min(13,Math.min(w,h)/7)),fill:'#30475b'});t2.textContent=p.name+(p.turned?' ↻':'');
+ placed.forEach((p,i)=>{const x=ox+p.x*scale,y=oy+p.y*scale,w=p.w*scale,h=p.h*scale;
+  el('rect',{x,y,width:w,height:h,fill:colors[i%colors.length],stroke:'#30475b','stroke-width':1.5});
+  const t=el('text',{x:x+w/2,y:y+h/2-3,'text-anchor':'middle','font-size':Math.max(10,Math.min(18,Math.min(w,h)/5)),'font-weight':'600',fill:'#182b3d'});t.textContent=p.w+' × '+p.h;
+  const t2=el('text',{x:x+w/2,y:y+h/2+14,'text-anchor':'middle','font-size':Math.max(9,Math.min(13,Math.min(w,h)/7)),fill:'#30475b'});t2.textContent=p.name+(p.turned?' ↻':'');
  });
- const total=items.reduce((s,p)=>s+p.w*p.h,0),usedArea=placed.reduce((s,p)=>s+p.w*p.h,0),sheet=W*H;
- $('used').textContent=(usedArea/sheet*100).toFixed(1)+'%';
- $('waste').textContent=((sheet-usedArea)/sheet*100).toFixed(1)+'%';
+ const sheet=W*H;
+ $('used').textContent=(area/sheet*100).toFixed(1)+'%';
+ $('waste').textContent=((sheet-area)/sheet*100).toFixed(1)+'%';
  $('count').textContent=placed.length+'/'+items.length;
  $('result').hidden=false;
- $('status').textContent=failed.length?`Δεν χωρούν ${failed.length} κομμάτια. Δοκίμασε μεγαλύτερο φύλλο ή διαφορετικές διαστάσεις.`:'Όλα τα κομμάτια τοποθετήθηκαν στο φύλλο.';
- if(failed.length)$('status').textContent+=' Μη χωρεμένα: '+failed.map(x=>x.name+' '+x.w+'×'+x.h).join(', ');
+ $('status').textContent=failed.length?`Χωρούν ${placed.length} από ${items.length} κομμάτια. Δεν χωρούν: `+failed.map(x=>x.name+' '+x.w+'×'+x.h).join(', '):'Τοποθετήθηκαν όλα τα κομμάτια. Ελέγξτε το σχέδιο και τις διαστάσεις πριν από την κοπή.';
 }
 document.querySelector('#run').onclick=optimize;
 </script></body></html>
